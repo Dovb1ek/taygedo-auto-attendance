@@ -1,5 +1,8 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { runLocalCli } from '../src/runtimes/local-cli.js'
+import { createDefaultService, runLocalCli } from '../src/runtimes/local-cli.js'
 
 describe('runLocalCli', () => {
   it('runs attendance from a local accounts file', async () => {
@@ -268,6 +271,79 @@ describe('runLocalCli', () => {
         process.env.TAYGEDO_LOOP_SECONDS = originalLoopSeconds
       }
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('local-cli device command', () => {
+  it('writes updated devices without printing tokens by default', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taygedo-cli-device-'))
+    const accountsFile = join(dir, 'accounts.json')
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    try {
+      await writeFile(accountsFile, JSON.stringify([
+        {
+          id: 'main',
+          name: '主账号',
+          uid: '1',
+          deviceId: 'device-1',
+          refreshToken: 'refresh-token-secret',
+          accessToken: 'access-token-secret',
+          laohuToken: 'laohu-token-secret',
+        },
+      ]), 'utf8')
+
+      await createDefaultService().updateDevices({ accountsFile })
+
+      const logs = logSpy.mock.calls.flat().map(String).join('\n')
+      expect(logs).toContain('已更新设备标识')
+      expect(logs).not.toContain('refresh-token-secret')
+      expect(logs).not.toContain('access-token-secret')
+      expect(logs).not.toContain('laohu-token-secret')
+
+      const written = JSON.parse(await readFile(accountsFile, 'utf8')) as Array<Record<string, unknown>>
+      expect(written[0]).toMatchObject({
+        id: 'main',
+        deviceId: 'device-1',
+        refreshToken: 'refresh-token-secret',
+      })
+      expect(typeof written[0]?.openudid).toBe('string')
+      expect(typeof written[0]?.vendorid).toBe('string')
+    }
+    finally {
+      logSpy.mockRestore()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('prints the account payload only with print enabled and leaves the file untouched', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taygedo-cli-device-print-'))
+    const accountsFile = join(dir, 'accounts.json')
+    const original = JSON.stringify([
+      {
+        id: 'main',
+        name: '主账号',
+        uid: '1',
+        deviceId: 'device-1',
+        refreshToken: 'refresh-token-secret',
+      },
+    ])
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    try {
+      await writeFile(accountsFile, original, 'utf8')
+
+      await createDefaultService().updateDevices({ accountsFile, print: true })
+
+      const printed = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0])) as Array<Record<string, unknown>>
+      expect(printed[0]).toMatchObject({ id: 'main', deviceId: 'device-1', refreshToken: 'refresh-token-secret' })
+      expect(typeof printed[0]?.openudid).toBe('string')
+      await expect(readFile(accountsFile, 'utf8')).resolves.toBe(original)
+    }
+    finally {
+      logSpy.mockRestore()
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

@@ -75,7 +75,7 @@ export async function runLocalCli(argv = process.argv.slice(2), deps: LocalCliDe
   throw new Error('用法：local-cli attendance|login|device --accounts-file <path>')
 }
 
-function createDefaultService(): LocalCliService {
+export function createDefaultService(): LocalCliService {
   return {
     async runAttendance(options) {
       const config = loadRuntimeConfig({
@@ -127,11 +127,14 @@ function createDefaultService(): LocalCliService {
         return ensureAccountDevice(account, { force: options.force })
       })
       const nextPayload = JSON.stringify(updatedAccounts, null, 2)
-      console.log(nextPayload.trim())
-      if (!options.print) {
-        // 走 FileAccountStore，账号文件才会带上 0600 权限（Windows 上 IDE 才不会提示明文凭据）。
-        await new FileAccountStore(options.accountsFile).writeAccounts(nextPayload)
+      if (options.print) {
+        // `--print` 只打印不改文件；其余情况绝不把含 token 的账号 JSON 打到日志。
+        console.log(nextPayload.trim())
+        return
       }
+      // 走 FileAccountStore，账号文件才会带上 0600 权限（Windows 上 IDE 才不会提示明文凭据）。
+      await new FileAccountStore(options.accountsFile).writeAccounts(nextPayload)
+      console.log(`已更新设备标识：${options.accountsFile}`)
     },
   }
 }
