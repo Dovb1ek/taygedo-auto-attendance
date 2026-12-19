@@ -1,5 +1,5 @@
 import { parseAccountsSecret, type TaygedoAccount } from './config/accounts.js'
-import { isLaohuSessionExpiredError, TaygedoApi, type CloudDurationResponse } from './taygedo/api.js'
+import { isLaohuSessionExpiredError, TaygedoApi, TaygedoApiError, type CloudDurationResponse } from './taygedo/api.js'
 import { sendNotification } from './notify.js'
 import { withRetries } from './utils/retry.js'
 import { TAYGEDO_GAME_IDS } from './taygedo/games.js'
@@ -525,6 +525,7 @@ async function refreshOrRebuildSession(
   credentialKey?: string,
 ): Promise<{ account: TaygedoAccount, accessToken: string }> {
   const password = resolveAccountPassword(account, accountPasswords, credentialKey)
+  let passwordLoginError: unknown
   if (account.phone && password && api.loginWithPassword && api.userCenterLogin) {
     try {
       const login = await api.loginWithPassword(account.phone, password, account.deviceId, {
@@ -544,8 +545,9 @@ async function refreshOrRebuildSession(
         accessToken: rebuilt.accessToken,
       }
     }
-    catch {
-      // Fall back to refreshToken / stored laohu credentials below.
+    catch (error) {
+      // 先记下原因：接下来还要尝试 refreshToken，若它也失败，最终错误必须带上这里的失败原因。
+      passwordLoginError = error
     }
   }
 
@@ -563,7 +565,7 @@ async function refreshOrRebuildSession(
   }
   catch (error) {
     if (!isRefreshRejected(error) || !account.laohuToken || !account.laohuUserId || !api.userCenterLogin) {
-      throw error
+      throw withPasswordLoginContext(error, passwordLoginError)
     }
   }
 
@@ -983,7 +985,21 @@ function withSession(
   return updatedAccount
 }
 
+function withPasswordLoginContext(error: unknown, passwordLoginError: unknown): unknown {
+  if (passwordLoginError === undefined) {
+    return error
+  }
+  const detail = `${errorMessage(error)}；此前密码登录失败：${errorMessage(passwordLoginError)}`
+  return error instanceof TaygedoApiError
+    ? new TaygedoApiError(detail, error.endpoint, error.httpStatus, error.code)
+    : new Error(detail)
+}
+
 function isRefreshRejected(error: unknown): boolean {
+  if (error instanceof TaygedoApiError) {
+    return error.httpStatus === 402
+  }
+  // 兼容注入的纯文本错误（测试桩 / 历史错误对象）
   return error instanceof Error && error.message.includes('REFRESH_REJECTED_402')
 }
 
@@ -1000,6 +1016,9 @@ export function isRetryableAccountError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false
   }
+  if (error instanceof TaygedoApiError) {
+    return error.httpStatus === 429 || error.httpStatus >= 500
+  }
   if (error instanceof TypeError) {
     // Node/undici 与 Workerd 的 fetch 网络错误都是 TypeError；普通 TypeError（代码 bug）不重试。
     return NETWORK_ERROR_PATTERN.test(error.message)
@@ -1010,6 +1029,7 @@ export function isRetryableAccountError(error: unknown): boolean {
   if (/请求超时|timed out/i.test(error.message)) {
     return true
   }
+  // 兼容注入的纯文本错误（测试桩 / 自定义 API 实现）
   return RETRYABLE_HTTP_STATUS_PATTERN.test(error.message)
 }
 
@@ -1017,6 +1037,13 @@ function isAuthError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false
   }
+  if (error instanceof TaygedoApiError) {
+    return error.httpStatus === 401
+      || error.httpStatus === 403
+      || error.code === '401'
+      || /code=10004\b/.test(error.message)
+  }
+  // 兼容注入的纯文本错误（测试桩 / 自定义 API 实现）
   return /AUTH_EXPIRED|HTTP 40[123]|登录|token|未授权|请先|过期|失效|invalid_token/i.test(error.message)
 }
 

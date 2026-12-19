@@ -89,6 +89,19 @@ export interface CloudDurationResponse {
   remained?: number
 }
 
+/** 上游接口返回的结构化错误：保留 HTTP 状态与业务码，供调用方判断重试 / 重新登录，不再依赖匹配错误文本。 */
+export class TaygedoApiError extends Error {
+  constructor(
+    message: string,
+    readonly endpoint: string,
+    readonly httpStatus: number,
+    readonly code?: string,
+  ) {
+    super(message)
+    this.name = 'TaygedoApiError'
+  }
+}
+
 /** 老虎 token 过期时，接口仍返回 HTTP 200，只在业务码/文案里要求重新登录。 */
 const LAOHU_RELOGIN_REQUIRED_CODE_PATTERN = /code=10004(?!\d)/
 const LAOHU_RELOGIN_REQUIRED_TEXT_PATTERN = /登陆失效|登录失效|需要重新登陆|需要重新登录/
@@ -313,7 +326,7 @@ export class TaygedoApi {
     const response = await this.userCenterFetchImpl(request.url, request.init)
 
     if (response.status === 402) {
-      throw new Error('REFRESH_REJECTED_402: refreshToken 已失效，请重新登录')
+      throw new TaygedoApiError('REFRESH_REJECTED_402: refreshToken 已失效，请重新登录', 'refreshToken', 402)
     }
 
     const data = await readJson(response, 'refreshToken') as {
@@ -927,11 +940,17 @@ function apiResponseError(
 ): Error {
   const msg = (data.message ?? data.msg)?.trim()
   const code = data.code === undefined ? 'unknown' : String(data.code)
+  const businessCode = data.code === undefined ? undefined : String(data.code)
   if (msg && msg.toLowerCase() !== 'ok') {
-    return new Error(`${endpointName}：${msg}（HTTP ${response.status}，code=${code}）`)
+    return new TaygedoApiError(`${endpointName}：${msg}（HTTP ${response.status}，code=${code}）`, endpointName, response.status, businessCode)
   }
   const msgText = msg ? `，msg=${msg}` : ''
-  return new Error(`${endpointName} 请求失败（HTTP ${response.status}，code=${code}${msgText}，响应：${summarizeResponse(JSON.stringify(data))}）`)
+  return new TaygedoApiError(
+    `${endpointName} 请求失败（HTTP ${response.status}，code=${code}${msgText}，响应：${summarizeResponse(JSON.stringify(data))}）`,
+    endpointName,
+    response.status,
+    businessCode,
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

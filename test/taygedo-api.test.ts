@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { TaygedoApi } from '../src/taygedo/api.js'
+import { TaygedoApi, TaygedoApiError } from '../src/taygedo/api.js'
 
 describe('TaygedoApi', () => {
   it('refreshes tokens using the official 1.2.5 session profile', async () => {
@@ -767,5 +767,27 @@ describe('TaygedoApi', () => {
     await api.refreshToken('old-refresh', 'device-1', 'uid-1')
 
     expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('exposes structured endpoint, HTTP status and business code on API errors', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 500, msg: '服务异常' }), { status: 503 }))
+    const api = new TaygedoApi({ fetch: fetchMock })
+
+    const error = await api.getUserTasks('access-token', 'uid-1', 'device-1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(TaygedoApiError)
+    expect(error).toMatchObject({ endpoint: 'getUserTasks', httpStatus: 503, code: '500' })
+    expect((error as Error).message).toBe('getUserTasks：服务异常（HTTP 503，code=500）')
+  })
+
+  it('marks a rejected refresh token as a structured 402 error', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 402 }))
+    const api = new TaygedoApi({ fetch: fetchMock })
+
+    const error = await api.refreshToken('old-refresh', 'device-1', 'uid-1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(TaygedoApiError)
+    expect(error).toMatchObject({ endpoint: 'refreshToken', httpStatus: 402 })
+    expect((error as Error).message).toContain('REFRESH_REJECTED_402')
   })
 })

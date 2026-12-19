@@ -7,7 +7,7 @@ import { encryptPassword } from '../src/config/credentials.js'
 import { FileStateStore, MemoryStateStore, type StateStore } from '../src/stores/state-store.js'
 import { EnvAccountStore } from '../src/stores/account-store.js'
 import { AttendanceService } from '../src/services/attendance-service.js'
-import { TaygedoApi } from '../src/taygedo/api.js'
+import { TaygedoApi, TaygedoApiError } from '../src/taygedo/api.js'
 
 /** 写回的账号配置：解析后比较（JSON 字段顺序不影响结果）。 */
 function writtenAccounts(secretWriter: ReturnType<typeof vi.fn>): unknown {
@@ -574,6 +574,8 @@ describe('runAttendance', () => {
     expect(api.getGameRoles).not.toHaveBeenCalled()
     expect(result.failedCount).toBe(1)
     expect(result.accounts[0]?.error).toContain('refreshToken 已失效')
+    expect(result.accounts[0]?.error).toContain('此前密码登录失败')
+    expect(result.accounts[0]?.error).toContain('密码错误')
   })
 
   it('classifies only transient account errors as retryable', () => {
@@ -582,12 +584,86 @@ describe('runAttendance', () => {
     expect(isRetryableAccountError(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(true)
     expect(isRetryableAccountError(new Error('refreshToken 请求失败（HTTP 503，code=-1）'))).toBe(true)
     expect(isRetryableAccountError(new Error('gameSignin 请求失败（HTTP 429，code=1）'))).toBe(true)
+    // 结构化错误优先看 httpStatus，不受中文文案影响
+    expect(isRetryableAccountError(new TaygedoApiError('x', 'appSignin', 503, '500'))).toBe(true)
+    expect(isRetryableAccountError(new TaygedoApiError('x', 'appSignin', 429, '429'))).toBe(true)
 
     expect(isRetryableAccountError(new Error('REFRESH_REJECTED_402: refreshToken 已失效，请重新登录'))).toBe(false)
     expect(isRetryableAccountError(new Error('loginWithPassword：密码错误（HTTP 200，code=1001）'))).toBe(false)
     expect(isRetryableAccountError(new Error('getGameRoles 请求失败（HTTP 401，code=401）'))).toBe(false)
     expect(isRetryableAccountError(new TypeError('Cannot read properties of undefined'))).toBe(false)
+    expect(isRetryableAccountError(new TaygedoApiError('x', 'refreshToken', 402))).toBe(false)
+    expect(isRetryableAccountError(new TaygedoApiError('x', 'appSignin', 401, '401'))).toBe(false)
     expect(isRetryableAccountError('not an error')).toBe(false)
+  })
+
+  it('rebuilds the session on a structured 401 API error', async () => {
+    const unauthorized = new TaygedoApiError('getGameRoles：未授权（HTTP 401，code=401）', 'getGameRoles', 401, '401')
+    const api = {
+      refreshToken: vi.fn().mockResolvedValue({ accessToken: 'fresh-access', refreshToken: 'fresh-refresh', uid: '1' }),
+      getGameRoles: vi.fn()
+        .mockRejectedValueOnce(unauthorized)
+        .mockResolvedValue({ roles: [] }),
+      appSignin: vi.fn().mockResolvedValue({ exp: 10, goldCoin: 20 }),
+      getSigninState: vi.fn(),
+      getSigninRewards: vi.fn(),
+      gameSignin: vi.fn(),
+    }
+
+    const result = await runAttendance({
+      accountsSecret: JSON.stringify([
+        {
+          id: 'main',
+          name: '主账号',
+          uid: '1',
+          deviceId: 'device-1',
+          accessToken: 'stale-access',
+          refreshToken: 'stored-refresh',
+        },
+      ]),
+      api,
+      maxRetries: 1,
+      coinTasks: false,
+      cloudDuration: false,
+    })
+
+    expect(result.successCount).toBe(1)
+    expect(api.refreshToken).toHaveBeenCalledTimes(1)
+    expect(result.updatedAccounts[0]?.accessToken).toBe('fresh-access')
+  })
+
+  it('does not treat business failures that merely mention 登录 as auth errors', async () => {
+    const api = {
+      refreshToken: vi.fn(),
+      getGameRoles: vi.fn().mockResolvedValue({ roles: [] }),
+      appSignin: vi.fn().mockRejectedValue(
+        new TaygedoApiError('appSignin：请先登录（HTTP 200，code=1001）', 'appSignin', 200, '1001'),
+      ),
+      getSigninState: vi.fn(),
+      getSigninRewards: vi.fn(),
+      gameSignin: vi.fn(),
+    }
+
+    const result = await runAttendance({
+      accountsSecret: JSON.stringify([
+        {
+          id: 'main',
+          name: '主账号',
+          uid: '1',
+          deviceId: 'device-1',
+          accessToken: 'stored-access',
+          refreshToken: 'stored-refresh',
+        },
+      ]),
+      api,
+      maxRetries: 2,
+      coinTasks: false,
+      cloudDuration: false,
+    })
+
+    expect(result.failedCount).toBe(1)
+    expect(api.refreshToken).not.toHaveBeenCalled()
+    expect(api.appSignin).toHaveBeenCalledTimes(1)
   })
 
   it('signs all known games for each account', async () => {
