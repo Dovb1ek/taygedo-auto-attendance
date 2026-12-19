@@ -665,7 +665,7 @@ account_id=alt
 account_name=小号
 ```
 
-已有 `account_id` 会被覆盖；新的 `account_id` 会追加。推荐使用加密密码存储来支持多账号自动重登；不使用加密存储时，也可以配置 `TAYGEDO_PASSWORDS={"main":"主账号密码","alt":"小号密码"}`。
+已有 `account_id` 会被合并更新：本次登录拿到的新 token 等字段覆盖旧值，验证码登录不会清掉原有的 `phone` / `encryptedPassword`，自定义字段也会保留；未显式指定设备信息时会复用该账号已有的 `deviceId` / `openudid` / `vendorid`。新的 `account_id` 会追加。推荐使用加密密码存储来支持多账号自动重登；不使用加密存储时，也可以配置 `TAYGEDO_PASSWORDS={"main":"主账号密码","alt":"小号密码"}`。
 
 ### 通知
 

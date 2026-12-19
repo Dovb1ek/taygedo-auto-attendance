@@ -5,6 +5,7 @@ import { generateDeviceIdentity, type DeviceIdentity } from './taygedo/device.js
 import { shanghaiDateTime } from './utils/time.js'
 import { writeSecretFile } from './utils/atomic-write.js'
 import { isEntryModule } from './utils/entry.js'
+import { stripBom } from './utils/text.js'
 
 export interface LoginActionDependencies {
   env?: Record<string, string | undefined>
@@ -45,9 +46,18 @@ export async function runLoginAction(deps: LoginActionDependencies = {}): Promis
     throw new Error('TAYGEDO_LOGIN_MODE 必须是 send-code、login 或 password')
   }
 
-  const device = resolveDeviceIdentity(env, deps, { requireExistingDeviceId: mode !== 'password' })
+  const currentAccountsSecret = optionalEnv(env, 'TAYGEDO_ACCOUNTS')
+  const currentAccounts = currentAccountsSecret ? parseAccountsSecret(currentAccountsSecret) : []
+  const rawAccounts = parseRawAccountList(currentAccountsSecret)
   const accountId = requireEnv(env, 'TAYGEDO_LOGIN_ACCOUNT_ID')
-  const accountName = optionalEnv(env, 'TAYGEDO_LOGIN_ACCOUNT_NAME') ?? accountId
+  const existingAccount = currentAccounts.find(account => account.id === accountId)
+  const existingRecord = findRawAccountRecord(rawAccounts, accountId)
+  const accountName = optionalEnv(env, 'TAYGEDO_LOGIN_ACCOUNT_NAME') ?? existingAccount?.name ?? accountId
+
+  const device = resolveDeviceIdentity(env, deps, {
+    requireExistingDeviceId: mode !== 'password',
+    fallback: existingAccount,
+  })
 
   let loginResult: LoginWithCaptchaResponse
   const password = optionalEnv(env, 'TAYGEDO_LOGIN_PASSWORD')
@@ -79,7 +89,9 @@ export async function runLoginAction(deps: LoginActionDependencies = {}): Promis
   const role = await tryGetBindRole(api, userCenter.accessToken, userCenter.uid)
   const tokenUpdatedAt = shanghaiDateTime()
 
-  const nextAccount: TaygedoAccount = {
+  const nextAccount: Record<string, unknown> = {
+    // 以原记录为底稿：验证码登录不覆盖既有 phone/encryptedPassword，自定义字段原样保留
+    ...existingRecord,
     id: accountId,
     name: accountName,
     uid: userCenter.uid,
@@ -92,6 +104,9 @@ export async function runLoginAction(deps: LoginActionDependencies = {}): Promis
     laohuUserId: loginResult.userId,
     tokenUpdatedAt,
   }
+  // 旧配置里的明文密码字段按 README 承诺读取后丢弃
+  delete nextAccount.password
+  delete nextAccount.passwordUpdatedAt
   if (mode === 'password') {
     nextAccount.phone = phone
     let credentialKey = optionalEnv(env, 'TAYGEDO_CREDENTIAL_KEY')
@@ -115,9 +130,7 @@ export async function runLoginAction(deps: LoginActionDependencies = {}): Promis
     nextAccount.roleName = role.roleName
   }
 
-  const currentAccountsSecret = optionalEnv(env, 'TAYGEDO_ACCOUNTS')
-  const currentAccounts = currentAccountsSecret ? parseAccountsSecret(currentAccountsSecret) : []
-  const updatedAccounts = upsertAccount(currentAccounts, nextAccount)
+  const updatedAccounts = upsertAccount(rawAccounts, accountId, nextAccount)
   const payload = JSON.stringify(updatedAccounts, null, 2)
   if (deps.writeAccounts) {
     await deps.writeAccounts(payload)
@@ -140,14 +153,37 @@ async function tryGetBindRole(api: Pick<TaygedoApi, 'getBindRole'>, accessToken:
   }
 }
 
-function upsertAccount(accounts: TaygedoAccount[], nextAccount: TaygedoAccount): TaygedoAccount[] {
-  const index = accounts.findIndex(account => account.id === nextAccount.id)
+function upsertAccount(accounts: unknown[], accountId: string, nextAccount: Record<string, unknown>): unknown[] {
+  const index = accounts.findIndex(account => isPlainRecord(account) && account.id === accountId)
   if (index === -1) {
     return [...accounts, nextAccount]
   }
   const copied = accounts.slice()
   copied[index] = nextAccount
   return copied
+}
+
+function parseRawAccountList(secret: string | undefined): unknown[] {
+  if (!secret) {
+    return []
+  }
+  try {
+    const parsed = JSON.parse(stripBom(secret).trim()) as unknown
+    return Array.isArray(parsed) ? parsed : []
+  }
+  catch {
+    // parseAccountsSecret 已在前面校验并抛出更明确的错误，这里只需保守返回空列表
+    return []
+  }
+}
+
+function findRawAccountRecord(accounts: unknown[], accountId: string): Record<string, unknown> | undefined {
+  const found = accounts.find(account => isPlainRecord(account) && account.id === accountId)
+  return isPlainRecord(found) ? found : undefined
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function requireEnv(env: Record<string, string | undefined>, key: string): string {
@@ -169,21 +205,35 @@ function optionalEnv(env: Record<string, string | undefined>, key: string): stri
 function resolveDeviceIdentity(
   env: Record<string, string | undefined>,
   deps: Pick<LoginActionDependencies, 'generateDeviceId' | 'generateDeviceIdentity'>,
-  options: { requireExistingDeviceId?: boolean } = {},
+  options: {
+    requireExistingDeviceId?: boolean
+    /** 同 account_id 的已有记录：未显式指定新设备时复用其设备标识，避免每次重登都换设备指纹。 */
+    fallback?: Pick<TaygedoAccount, 'deviceId' | 'openudid' | 'vendorid'>
+  } = {},
 ): DeviceIdentity {
   const forceNew = parseBoolean(optionalEnv(env, 'TAYGEDO_LOGIN_NEW_DEVICE'))
   if (!forceNew) {
     const existingDeviceId = optionalEnv(env, 'TAYGEDO_LOGIN_DEVICE_ID')
     if (existingDeviceId) {
       const generated = generatedIdentity(deps)
+      const matchedFallback = options.fallback?.deviceId === existingDeviceId ? options.fallback : undefined
       return {
         deviceId: existingDeviceId,
-        openudid: optionalEnv(env, 'TAYGEDO_LOGIN_OPENUDID') ?? generated.openudid,
-        vendorid: optionalEnv(env, 'TAYGEDO_LOGIN_VENDORID') ?? generated.vendorid,
+        openudid: optionalEnv(env, 'TAYGEDO_LOGIN_OPENUDID') ?? matchedFallback?.openudid ?? generated.openudid,
+        vendorid: optionalEnv(env, 'TAYGEDO_LOGIN_VENDORID') ?? matchedFallback?.vendorid ?? generated.vendorid,
       }
     }
     if (options.requireExistingDeviceId) {
       requireEnv(env, 'TAYGEDO_LOGIN_DEVICE_ID')
+    }
+    const fallback = options.fallback
+    if (fallback?.deviceId) {
+      const generated = generatedIdentity(deps)
+      return {
+        deviceId: fallback.deviceId,
+        openudid: optionalEnv(env, 'TAYGEDO_LOGIN_OPENUDID') ?? fallback.openudid ?? generated.openudid,
+        vendorid: optionalEnv(env, 'TAYGEDO_LOGIN_VENDORID') ?? fallback.vendorid ?? generated.vendorid,
+      }
     }
   }
 

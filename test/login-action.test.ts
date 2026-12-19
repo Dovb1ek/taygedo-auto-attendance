@@ -419,4 +419,145 @@ describe('runLoginAction', () => {
 
     expect(api.checkCaptcha).not.toHaveBeenCalled()
   })
+
+  it('keeps existing phone, encrypted password and custom fields on captcha relogin', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taygedo-login-merge-'))
+    const accountsPath = join(dir, 'updated-accounts.json')
+    const encryptedPassword = { v: 1, alg: 'AES-256-GCM', iv: 'iv-value', tag: 'tag-value', data: 'data-value' }
+    const api = {
+      sendCaptcha: vi.fn(),
+      checkCaptcha: vi.fn(),
+      loginWithCaptcha: vi.fn().mockResolvedValue({ token: 'new-laohu-token', userId: 'new-laohu-user' }),
+      loginWithPassword: vi.fn(),
+      userCenterLogin: vi.fn().mockResolvedValue({
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        uid: 'new-uid',
+      }),
+      getBindRole: vi.fn().mockRejectedValue(new Error('role lookup unavailable')),
+    }
+
+    try {
+      await runLoginAction({
+        env: {
+          TAYGEDO_LOGIN_MODE: 'login',
+          TAYGEDO_LOGIN_PHONE: '13800138000',
+          TAYGEDO_LOGIN_CAPTCHA: '123456',
+          TAYGEDO_LOGIN_DEVICE_ID: 'device-old',
+          TAYGEDO_LOGIN_ACCOUNT_ID: 'main',
+          TAYGEDO_ACCOUNTS: JSON.stringify([
+            {
+              id: 'main',
+              name: '主账号',
+              uid: 'old-uid',
+              deviceId: 'device-old',
+              openudid: 'OPEN-OLD',
+              vendorid: 'VENDOR-OLD',
+              refreshToken: 'old-refresh',
+              accessToken: 'old-access',
+              laohuToken: 'old-laohu-token',
+              laohuUserId: 'old-laohu-user',
+              phone: '13800138000',
+              encryptedPassword,
+              roleId: 'role-old',
+              roleName: '旧角色',
+              note: '自定义备注',
+              password: 'legacy-plain-password',
+              passwordUpdatedAt: '2026-01-01T00:00:00+08:00',
+            },
+          ]),
+          TAYGEDO_LOGIN_UPDATED_ACCOUNTS_PATH: accountsPath,
+        },
+        api,
+      })
+
+      expect(api.loginWithCaptcha).toHaveBeenCalledWith('13800138000', '123456', 'device-old')
+      const [account] = JSON.parse(await readFile(accountsPath, 'utf8')) as Array<Record<string, unknown>>
+      expect(account).toEqual(expect.objectContaining({
+        id: 'main',
+        name: '主账号',
+        uid: 'new-uid',
+        deviceId: 'device-old',
+        openudid: 'OPEN-OLD',
+        vendorid: 'VENDOR-OLD',
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        laohuToken: 'new-laohu-token',
+        laohuUserId: 'new-laohu-user',
+        tokenUpdatedAt: expect.any(String),
+        phone: '13800138000',
+        encryptedPassword,
+        roleId: 'role-old',
+        roleName: '旧角色',
+        note: '自定义备注',
+      }))
+      expect(account).not.toHaveProperty('password')
+      expect(account).not.toHaveProperty('passwordUpdatedAt')
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses existing device fields for password relogin when no device is specified', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taygedo-login-reuse-device-'))
+    const accountsPath = join(dir, 'updated-accounts.json')
+    const api = {
+      sendCaptcha: vi.fn(),
+      checkCaptcha: vi.fn(),
+      loginWithCaptcha: vi.fn(),
+      loginWithPassword: vi.fn().mockResolvedValue({ token: 'new-laohu-token', userId: 'new-laohu-user' }),
+      userCenterLogin: vi.fn().mockResolvedValue({
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        uid: 'tjd-uid',
+      }),
+      getBindRole: vi.fn().mockResolvedValue({}),
+    }
+
+    try {
+      await runLoginAction({
+        env: {
+          TAYGEDO_LOGIN_MODE: 'password',
+          TAYGEDO_LOGIN_PHONE: '13800138000',
+          TAYGEDO_LOGIN_PASSWORD: 'new-password',
+          TAYGEDO_LOGIN_ACCOUNT_ID: 'main',
+          TAYGEDO_LOGIN_ACCOUNT_NAME: '主账号',
+          TAYGEDO_CREDENTIAL_KEY: 'test-credential-key',
+          TAYGEDO_ACCOUNTS: JSON.stringify([
+            {
+              id: 'main',
+              name: '主账号',
+              uid: 'old-uid',
+              deviceId: 'device-existing',
+              openudid: 'OPEN-EXISTING',
+              vendorid: 'VENDOR-EXISTING',
+              refreshToken: 'old-refresh',
+            },
+          ]),
+          TAYGEDO_LOGIN_UPDATED_ACCOUNTS_PATH: accountsPath,
+        },
+        api,
+        generateDeviceIdentity: () => ({ deviceId: 'device-generated', openudid: 'OPEN-GENERATED', vendorid: 'VENDOR-GENERATED' }),
+      })
+
+      expect(api.loginWithPassword).toHaveBeenCalledWith('13800138000', 'new-password', 'device-existing', {
+        openudid: 'OPEN-EXISTING',
+        vendorid: 'VENDOR-EXISTING',
+      })
+      const [account] = JSON.parse(await readFile(accountsPath, 'utf8')) as Array<Record<string, unknown>>
+      expect(account).toEqual(expect.objectContaining({
+        id: 'main',
+        deviceId: 'device-existing',
+        openudid: 'OPEN-EXISTING',
+        vendorid: 'VENDOR-EXISTING',
+        phone: '13800138000',
+        refreshToken: 'new-refresh',
+        encryptedPassword: expect.objectContaining({ v: 2, alg: 'AES-256-GCM', kdf: 'scrypt' }),
+      }))
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
