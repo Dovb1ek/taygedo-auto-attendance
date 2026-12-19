@@ -740,4 +740,32 @@ describe('TaygedoApi', () => {
       sign: expect.any(String),
     }))
   })
+
+  it('aborts requests that exceed the configured timeout', async () => {
+    const hangingFetch: typeof fetch = (_input, init) => new Promise((_resolve, reject) => {
+      const signal = init?.signal
+      if (!signal) {
+        reject(new Error('missing abort signal'))
+        return
+      }
+      signal.addEventListener('abort', () => reject(signal.reason))
+    })
+    const api = new TaygedoApi({ fetch: hangingFetch, timeoutMs: 20 })
+
+    await expect(api.refreshToken('old-refresh', 'device-1', 'uid-1')).rejects.toThrow('请求超时（20ms）')
+    expect(() => new TaygedoApi({ timeoutMs: 0 })).toThrow('timeoutMs 必须是正数')
+  })
+
+  it('passes an abort signal to the injected fetch', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      code: 0,
+      msg: 'ok',
+      data: { accessToken: 'new-access', refreshToken: 'new-refresh' },
+    }), { status: 200 }))
+    const api = new TaygedoApi({ fetch: fetchMock })
+
+    await api.refreshToken('old-refresh', 'device-1', 'uid-1')
+
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+  })
 })

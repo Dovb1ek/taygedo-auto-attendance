@@ -99,4 +99,33 @@ describe('sendNotification', () => {
       errorSpy.mockRestore()
     }
   })
+
+  it('gives up on hanging notification requests after timeoutMs', async () => {
+    const hangingFetch: typeof fetch = (_input, init) => new Promise((_resolve, reject) => {
+      const signal = init?.signal
+      if (!signal) {
+        reject(new Error('missing abort signal'))
+        return
+      }
+      signal.addEventListener('abort', () => reject(signal.reason))
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      const errors = await sendNotification({
+        urls: ['https://sctapi.ftqq.com/SCTSENDKEYSECRET.send'],
+        title: '塔吉多每日签到',
+        content: '签到完成',
+        fetch: hangingFetch,
+        timeoutMs: 20,
+      })
+
+      expect(errors).toHaveLength(1)
+      expect(errors[0]?.error).toContain('请求超时（20ms）')
+      expect(errors[0]?.url).toBe('https://sctapi.ftqq.com/***send')
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

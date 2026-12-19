@@ -1,8 +1,12 @@
+import { withFetchTimeout } from './utils/fetch-timeout.js'
+
 export interface NotificationPayload {
   urls: string[]
   title: string
   content: string
   fetch?: typeof fetch
+  /** 单个通知地址的超时（毫秒），默认 20000。 */
+  timeoutMs?: number
 }
 
 export interface NotificationSendError {
@@ -11,7 +15,7 @@ export interface NotificationSendError {
 }
 
 export async function sendNotification(payload: NotificationPayload): Promise<NotificationSendError[]> {
-  const fetchImpl = payload.fetch ?? fetch
+  const fetchImpl = withFetchTimeout(payload.fetch ?? fetch, payload.timeoutMs)
   const errors: NotificationSendError[] = []
   for (const url of payload.urls) {
     try {

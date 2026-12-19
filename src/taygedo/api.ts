@@ -1,6 +1,7 @@
 import { createCipheriv, createHash } from 'node:crypto'
 import { buildH5Request, buildNativeRequest, buildUserCenterSessionRequest, TAYGEDO_BASE_URL } from './protocol.js'
 import type { DeviceIdentity } from './device.js'
+import { DEFAULT_FETCH_TIMEOUT_MS, withFetchTimeout } from '../utils/fetch-timeout.js'
 
 const LAOHU_BASE_URL = 'https://user.laohu.com'
 const LAOHU_SECRET = '89155cc4e8634ec5b1b6364013b23e3e'
@@ -42,6 +43,8 @@ export interface TaygedoApiOptions {
   fetch?: typeof fetch
   userCenterFetch?: typeof fetch
   logger?: Pick<Console, 'info' | 'warn'>
+  /** 单次请求超时（毫秒），默认 20000；需为正数。 */
+  timeoutMs?: number
 }
 
 export interface BindRoleResponse {
@@ -111,7 +114,8 @@ export class TaygedoApi {
     // Workerd requires the platform fetch function to keep globalThis as its
     // receiver. Wrapping it avoids an "Illegal invocation" when this client
     // stores and later calls the function as a class field.
-    this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init))
+    const rawFetch: typeof fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init))
+    this.fetchImpl = withFetchTimeout(rawFetch, options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
     this.userCenterFetchImpl = options.userCenterFetch ?? this.fetchImpl
     this.logger = options.logger ?? console
   }
