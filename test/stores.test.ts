@@ -403,6 +403,37 @@ describe('StateStore implementations', () => {
     )
   })
 
+  it('treats corrupt Cloudflare KV state as missing instead of throwing', async () => {
+    const kv = new Map<string, string>([['prod:last', '{broken']])
+    const store = new CloudflareKvStateStore({
+      get: vi.fn(async key => kv.get(key) ?? null),
+      put: vi.fn(async (key: string, value: string) => { kv.set(key, value) }),
+    }, 'prod')
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      await expect(store.get('last')).resolves.toBeUndefined()
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('不是合法 JSON'))
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('treats corrupt Upstash state as missing instead of throwing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ result: '{broken' }), { status: 200 }))
+    const store = new UpstashStateStore('https://redis.example.com', 'redis-token', 'prod', fetchMock)
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      await expect(store.get('last')).resolves.toBeUndefined()
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('不是合法 JSON'))
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
+  })
+
   it('stores state through unstorage with ttl when supported', async () => {
     const storage = new Map<string, unknown>()
     const options: unknown[] = []

@@ -276,8 +276,9 @@ export class CloudflareKvStateStore implements StateStore {
   ) {}
 
   async get<T>(key: string): Promise<T | undefined> {
-    const value = await this.kv.get(this.fullKey(key))
-    return value ? JSON.parse(value) as T : undefined
+    const fullKey = this.fullKey(key)
+    const value = await this.kv.get(fullKey)
+    return value ? parseStoredJson<T>(value, fullKey) : undefined
   }
 
   async set<T>(key: string, value: T, options?: { ttlSeconds?: number }): Promise<void> {
@@ -302,8 +303,9 @@ export class UpstashStateStore implements StateStore {
   }
 
   async get<T>(key: string): Promise<T | undefined> {
-    const data = await this.request<{ result?: string | null }>(`get/${encodeURIComponent(this.fullKey(key))}`)
-    return data.result ? JSON.parse(data.result) as T : undefined
+    const fullKey = this.fullKey(key)
+    const data = await this.request<{ result?: string | null }>(`get/${encodeURIComponent(fullKey)}`)
+    return data.result ? parseStoredJson<T>(data.result, fullKey) : undefined
   }
 
   async set<T>(key: string, value: T, options?: { ttlSeconds?: number }): Promise<void> {
@@ -330,5 +332,16 @@ export class UpstashStateStore implements StateStore {
 
   private fullKey(key: string): string {
     return `${this.prefix}:${key}`
+  }
+}
+
+/** KV / Redis 里读到损坏的 JSON 不该让整次运行或单个账号失败：按未命中处理并告警。 */
+function parseStoredJson<T>(raw: string, label: string): T | undefined {
+  try {
+    return JSON.parse(raw) as T
+  }
+  catch {
+    console.warn(`状态数据不是合法 JSON，已忽略：${label}`)
+    return undefined
   }
 }
