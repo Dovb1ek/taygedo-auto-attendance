@@ -379,11 +379,12 @@ describe('cloudflare worker runtime', () => {
     expect(env.TAYGEDO_TEST_LOGIN_API.loginWithPassword).not.toHaveBeenCalled()
   })
 
-  it('returns upstream login failures as JSON instead of throwing a Worker exception', async () => {
+  it('hides unexpected upstream login failure details unless TAYGEDO_DEBUG=1', async () => {
     const env = createEnv(new Map(), { TAYGEDO_ADMIN_TOKEN: 'secret', TAYGEDO_CREDENTIAL_KEY: 'test-credential-key' })
-    env.TAYGEDO_TEST_LOGIN_API.loginWithPassword.mockRejectedValueOnce(new Error('系统错误'))
-
-    const response = await worker.fetch(new Request('https://example.com/login', {
+    env.TAYGEDO_TEST_LOGIN_API.loginWithPassword
+      .mockRejectedValueOnce(new Error('系统错误'))
+      .mockRejectedValueOnce(new Error('系统错误'))
+    const requestLogin = () => worker.fetch(new Request('https://example.com/login', {
       method: 'POST',
       headers: { Authorization: 'Bearer secret' },
       body: JSON.stringify({
@@ -394,8 +395,54 @@ describe('cloudflare worker runtime', () => {
       }),
     }), env, {} as ExecutionContext)
 
+    const response = await requestLogin()
     expect(response.status).toBe(502)
-    expect(await response.json()).toEqual({ error: '系统错误' })
+    expect(await response.json()).toEqual({ error: 'Worker 内部错误，请查看 Worker 日志' })
+
+    Object.assign(env, { TAYGEDO_DEBUG: '1' })
+    const debugResponse = await requestLogin()
+    expect(debugResponse.status).toBe(502)
+    expect(await debugResponse.json()).toEqual({ error: '系统错误' })
+  })
+
+  it('rejects malformed login JSON with 400 instead of a 502', async () => {
+    const env = createEnv(new Map(), { TAYGEDO_ADMIN_TOKEN: 'secret', TAYGEDO_CREDENTIAL_KEY: 'test-credential-key' })
+
+    const response = await worker.fetch(new Request('https://example.com/login', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret' },
+      body: '{bad json',
+    }), env, {} as ExecutionContext)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: '登录请求不是合法的 JSON' })
+    expect(env.TAYGEDO_TEST_LOGIN_API.loginWithPassword).not.toHaveBeenCalled()
+  })
+
+  it('rate limits repeated admin auth failures per client IP', async () => {
+    const kv = new Map<string, string>()
+    const env = createEnv(kv, { TAYGEDO_ADMIN_TOKEN: 'secret' })
+    const statusRequest = (ip: string, token?: string) => worker.fetch(new Request('https://example.com/status', {
+      headers: {
+        'cf-connecting-ip': ip,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    }), env, {} as ExecutionContext)
+
+    for (let index = 0; index < 10; index++) {
+      const denied = await statusRequest('203.0.113.9', 'wrong-token')
+      expect(denied.status).toBe(401)
+    }
+    expect(kv.get('ratelimit:auth:203.0.113.9')).toBe('10')
+
+    const limited = await statusRequest('203.0.113.9', 'secret')
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBe('60')
+    expect(limited.headers.get('cache-control')).toBe('no-store')
+
+    const otherClient = await statusRequest('198.51.100.7', 'secret')
+    expect(otherClient.status).toBe(200)
+    expect(kv.get('ratelimit:auth:198.51.100.7')).toBeUndefined()
   })
 
   it('treats Cloudflare login without mode as password login when checking credential key', async () => {

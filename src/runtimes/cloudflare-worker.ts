@@ -74,11 +74,14 @@ interface CloudflareStatusEnvelope {
 
 const CLOUDFLARE_STATUS_KEY = 'worker-status'
 const CLOUDFLARE_STATUS_HISTORY_LIMIT = 30
+const AUTH_RATE_LIMIT_MAX_FAILURES = 10
+const AUTH_RATE_LIMIT_WINDOW_SECONDS = 600
+const AUTH_RATE_LIMIT_KEY_PREFIX = 'ratelimit:auth:'
 
 interface CloudflareEnv extends Record<string, unknown> {
   KV: {
     get(key: string): Promise<string | null>
-    put(key: string, value: string): Promise<void>
+    put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>
   }
   TAYGEDO_TEST_API?: ConstructorParameters<typeof AttendanceService>[0]['api']
   TAYGEDO_TEST_LOGIN_API?: LoginActionDependencies['api']
@@ -105,7 +108,12 @@ const worker = {
     if (!adminToken) {
       return noStoreJson({ error: '请先配置 TAYGEDO_ADMIN_TOKEN 才能使用管理接口。' }, 503)
     }
+    const clientKey = authRateLimitKey(request)
+    if (await isAuthRateLimited(env.KV, clientKey)) {
+      return noStoreJson({ error: '尝试次数过多，请稍后再试' }, 429, { 'retry-after': '60' })
+    }
     if (!constantTimeTokenMatches(`Bearer ${adminToken}`, request.headers.get('Authorization'))) {
+      await recordAuthFailure(env.KV, clientKey)
       return noStoreJson({ error: '未授权' }, 401)
     }
 
@@ -139,8 +147,10 @@ const worker = {
       }
       const message = error instanceof Error ? error.message : String(error)
       console.error(`[taygedo-worker] path=${url.pathname} ${message}`)
+      // 未预期异常只写日志；只有显式设置 TAYGEDO_DEBUG=1 才把内部错误回显给调用方。
+      const expose = env.TAYGEDO_DEBUG === '1'
       return noStoreJson({
-        error: message,
+        error: expose ? message : 'Worker 内部错误，请查看 Worker 日志',
       }, 502)
     }
 
@@ -159,13 +169,44 @@ function htmlResponse(html: string): Response {
   })
 }
 
-function noStoreJson(body: unknown, status = 200): Response {
+function noStoreJson(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return Response.json(body, {
     status,
     headers: {
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
   })
+}
+
+function authRateLimitKey(request: Request): string {
+  const ip = request.headers.get('cf-connecting-ip')?.trim()
+  return `${AUTH_RATE_LIMIT_KEY_PREFIX}${ip || 'unknown'}`
+}
+
+async function isAuthRateLimited(kv: CloudflareEnv['KV'], key: string): Promise<boolean> {
+  try {
+    const raw = await kv.get(key)
+    const failures = Number(raw)
+    return Number.isInteger(failures) && failures >= AUTH_RATE_LIMIT_MAX_FAILURES
+  }
+  catch (error) {
+    // 限流是兜底：KV 读失败不能把管理接口整个锁死，主方案是 Cloudflare 侧的 Rate Limiting 规则。
+    console.warn(`[taygedo-worker] auth rate limit read failed: ${error instanceof Error ? error.message : String(error)}`)
+    return false
+  }
+}
+
+async function recordAuthFailure(kv: CloudflareEnv['KV'], key: string): Promise<void> {
+  try {
+    const raw = await kv.get(key)
+    const previous = Number(raw)
+    const failures = Number.isInteger(previous) && previous > 0 ? previous : 0
+    await kv.put(key, String(failures + 1), { expirationTtl: AUTH_RATE_LIMIT_WINDOW_SECONDS })
+  }
+  catch (error) {
+    console.warn(`[taygedo-worker] auth rate limit write failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 function renderManagementPage(): string {
@@ -1382,7 +1423,13 @@ async function readLoginBody(request: Request): Promise<LoginRequestBody> {
   if (request.method !== 'POST') {
     throw new HttpError(405, 'Cloudflare 登录接口必须使用 POST')
   }
-  const body = await request.json() as unknown
+  let body: unknown
+  try {
+    body = await request.json()
+  }
+  catch {
+    throw new HttpError(400, '登录请求不是合法的 JSON')
+  }
   if (!isRecord(body)) {
     throw new HttpError(400, '登录请求必须是 JSON 对象')
   }

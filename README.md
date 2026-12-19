@@ -89,6 +89,8 @@ curl -H "Authorization: Bearer <TAYGEDO_ADMIN_TOKEN>" https://你的-worker.work
 
 状态接口带有 `Cache-Control: no-store`，只返回签到统计、APP / 游戏签到明细和通知失败数量，不返回 access token、refresh token、密码、通知 URL 或 SendKey。Worker 会把这份脱敏状态保存在 KV 的 `<状态前缀>:worker-status`；默认 key 为 `taygedo:worker-status`。状态历史写入采用 best-effort，不会反过来把已完成的签到判为失败；读取时还会与 runner 的 `last-run` 比较完成时间，避免状态写入偶发失败后页面长期停留在旧结果。
 
+管理接口鉴权失败会按来源 IP（`CF-Connecting-IP`）在 KV 中计数（key 形如 `ratelimit:auth:<ip>`，10 分钟内失败 10 次后返回 429 和 `Retry-After: 60`）。KV 是最终一致存储，这层限流只是兜底，建议同时在 Cloudflare 控制台为 `/login`、`/run`、`/status` 配置 Rate Limiting / WAF 规则（例如每 IP 每分钟 10 次）。未预期异常默认只写 Worker 日志并返回通用 502 文案；需要排查时临时添加 Secret `TAYGEDO_DEBUG=1` 才会把原始错误信息回显给管理接口调用方，排查完请移除。
+
 </details>
 
 ### 腾讯云 / 阿里云云函数部署
