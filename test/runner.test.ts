@@ -1773,7 +1773,12 @@ describe('runAttendance secret and attendance bookkeeping', () => {
       secretWriter: vi.fn().mockRejectedValue(new Error('EACCES: permission denied')),
     }
 
-    await expect(runAttendance(options)).rejects.toThrow('EACCES')
+    const result = await runAttendance(options)
+
+    expect(result.successCount).toBe(1)
+    expect(result.failedCount).toBe(0)
+    expect(result.writeBackError).toContain('EACCES')
+    expect(result.summary).toContain('凭据写回失败')
 
     // 账号里的 token 还是旧的，如果这时候记上「今天已签到」，下次运行会跳过这个账号，
     // 新 token 就再也写不回去了。
@@ -1781,6 +1786,37 @@ describe('runAttendance secret and attendance bookkeeping', () => {
 
     const retry = await runAttendance({ ...options, secretWriter: vi.fn() })
     expect(retry.accounts[0]?.status).toBe('success')
+  })
+
+  it('still notifies and records last-run when credential write-back fails', async () => {
+    const stateStore = new MemoryStateStore('test')
+    const notificationFetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }))
+
+    const result = await runAttendance({
+      accountsSecret: JSON.stringify([
+        { id: 'main', name: '主账号', uid: '1', deviceId: 'device-1', refreshToken: 'old-main' },
+      ]),
+      api: createSigninApi(),
+      stateStore,
+      maxRetries: 1,
+      coinTasks: false,
+      now: shanghaiNoon,
+      notificationUrls: ['https://example.com/hook'],
+      notificationFetch,
+      secretWriter: vi.fn().mockRejectedValue(new Error('EACCES: permission denied')),
+    })
+
+    expect(result.successCount).toBe(1)
+    expect(result.writeBackError).toContain('EACCES')
+    expect(notificationFetch).toHaveBeenCalledTimes(1)
+    const notificationBody = JSON.parse(String(notificationFetch.mock.calls[0]?.[1]?.body)) as { content: string }
+    expect(notificationBody.content).toContain('凭据写回失败')
+    await expect(stateStore.get('last-run')).resolves.toEqual(expect.objectContaining({
+      successCount: 1,
+      failedCount: 0,
+      writeBackError: expect.stringContaining('EACCES'),
+    }))
+    await expect(stateStore.get('attendance:main:2026-05-26')).resolves.toBeUndefined()
   })
 
   it('marks attendance as done only after the account file is written', async () => {
@@ -1874,7 +1910,7 @@ describe('runAttendance account write-back edge cases', () => {
   it('refuses to write back when the latest account file cannot be parsed', async () => {
     const secretWriter = vi.fn()
 
-    await expect(runAttendance({
+    const result = await runAttendance({
       accountsSecret: JSON.stringify([account()]),
       // 运行期间文件被手工改坏（或只写了一半）
       accountsReader: async () => '[{"id":',
@@ -1882,23 +1918,27 @@ describe('runAttendance account write-back edge cases', () => {
       maxRetries: 1,
       coinTasks: false,
       secretWriter,
-    })).rejects.toThrow('最新账号配置不是合法 JSON')
+    })
 
+    expect(result.successCount).toBe(1)
+    expect(result.writeBackError).toContain('最新账号配置不是合法 JSON')
     expect(secretWriter).not.toHaveBeenCalled()
   })
 
   it('refuses to write back when the latest account file cannot be read', async () => {
     const secretWriter = vi.fn()
 
-    await expect(runAttendance({
+    const result = await runAttendance({
       accountsSecret: JSON.stringify([account()]),
       accountsReader: async () => { throw new Error('EACCES: permission denied') },
       api: createApi(),
       maxRetries: 1,
       coinTasks: false,
       secretWriter,
-    })).rejects.toThrow('EACCES')
+    })
 
+    expect(result.successCount).toBe(1)
+    expect(result.writeBackError).toContain('EACCES')
     // 退回启动快照会把这期间新增的账号写没，所以宁可不写
     expect(secretWriter).not.toHaveBeenCalled()
   })
@@ -1927,7 +1967,7 @@ describe('runAttendance account write-back edge cases', () => {
     const secretWriter = vi.fn().mockRejectedValue(new Error('EACCES: permission denied'))
     const api = createApi()
 
-    await expect(runAttendance({
+    const result = await runAttendance({
       accountsSecret: JSON.stringify([
         // 已有 accessToken：本次不需要写回凭据
         account({ id: 'plain', name: '普通账号', uid: '1', deviceId: 'device-1', accessToken: 'stored-access' }),
@@ -1940,8 +1980,10 @@ describe('runAttendance account write-back edge cases', () => {
       coinTasks: false,
       now: shanghaiNoon,
       secretWriter,
-    })).rejects.toThrow('EACCES')
+    })
 
+    expect(result.successCount).toBe(2)
+    expect(result.writeBackError).toContain('EACCES')
     // plain 没有依赖写回，标记应该已经落下；refresh 的标记要等写回成功，此时不该存在
     await expect(stateStore.get('attendance:plain:2026-05-26')).resolves.toEqual(expect.objectContaining({ status: 'success' }))
     await expect(stateStore.get('attendance:refresh:2026-05-26')).resolves.toBeUndefined()

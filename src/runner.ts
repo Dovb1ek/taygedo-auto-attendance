@@ -60,6 +60,8 @@ export interface RunAttendanceResult {
   failedCount: number
   skippedCount: number
   notificationErrors: NotificationError[]
+  /** 凭据写回失败的原因；写回失败不影响本次签到结果与通知，只是新 token 没保存下来。 */
+  writeBackError?: string
 }
 
 export interface CoinTaskSummary {
@@ -194,13 +196,25 @@ export async function runAttendance(deps: RunnerDependencies): Promise<RunAttend
   const secretUpdateCount = accountResults.filter(result => result.shouldUpdateSecret).length
   const accountSummaries = accountResults.map(result => result.summary)
 
+  let writeBackError: string | undefined
   if (secretUpdateCount > 0) {
-    await persistUpdatedAccounts(deps, accounts, updatedAccounts)
+    try {
+      await persistUpdatedAccounts(deps, accounts, updatedAccounts)
+    }
+    catch (error) {
+      // 签到本身已经完成：写回失败只影响新 token 的持久化，不能把整轮结果、通知和运行记录一起吞掉。
+      writeBackError = errorMessage(error)
+      console.error(`账号凭据写回失败（本次签到结果不受影响，但新 token 未保存）：${writeBackError}`)
+    }
   }
 
-  await recordAttendanceMarkers(deps.stateStore, accountResults)
+  // 写回失败时，需要写回凭据的账号不能落「今天已签到」标记：否则下次运行直接跳过，新 token 永远存不下来。
+  const markerResults = writeBackError
+    ? accountResults.filter(result => !result.shouldUpdateSecret)
+    : accountResults
+  await recordAttendanceMarkers(deps.stateStore, markerResults)
 
-  const summary = buildSummary(accountSummaries)
+  const summary = buildSummary(accountSummaries, writeBackError)
   console.log(summary)
 
   const notificationErrors: NotificationError[] = []
@@ -228,6 +242,7 @@ export async function runAttendance(deps: RunnerDependencies): Promise<RunAttend
     failedCount,
     skippedCount,
     notificationErrors,
+    ...(writeBackError ? { writeBackError } : {}),
   }
   await deps.stateStore?.set('last-summary', summary)
   await deps.stateStore?.set('last-run', {
@@ -240,6 +255,7 @@ export async function runAttendance(deps: RunnerDependencies): Promise<RunAttend
     skippedCount,
     accounts: accountSummaries,
     notificationErrors,
+    ...(writeBackError ? { writeBackError } : {}),
   })
   return result
 }
@@ -1072,13 +1088,14 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-function buildSummary(accounts: AccountRunSummary[]): string {
+function buildSummary(accounts: AccountRunSummary[], writeBackError?: string): string {
   const successCount = accounts.filter(account => account.status === 'success').length
   const failedCount = accounts.filter(account => account.status === 'failed').length
   const skippedCount = accounts.filter(account => account.status === 'skipped').length
   const lines = [
     '塔吉多每日签到结果',
     `总账号：${accounts.length}，成功：${successCount}，失败：${failedCount}，跳过：${skippedCount}`,
+    ...(writeBackError ? [`凭据写回失败（新 token 未保存）：${writeBackError}`] : []),
     '',
   ]
 
