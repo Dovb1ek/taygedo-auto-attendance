@@ -6,11 +6,12 @@ export interface AtomicWriteOptions {
   /** 目标文件的权限位（POSIX）。 */
   mode?: number
   /**
-   * 目标文件已存在时沿用它的权限位。
+   * 目标文件已存在时沿用它的权限位；不存在（首次写入）时按 0600 创建。
    *
    * 状态文件用这个：老实现是原地 `writeFile`，已有 `0600` 会保持 `0600`；
    * 换成「临时文件 + rename」后如果不带原权限，`umask 022` 会把它放大成 `0644`，
-   * 而 `last-run.json` 里可能带着完整的 Webhook URL / SendKey。
+   * 而 `last-run.json` 里可能带着完整的 Webhook URL / SendKey。新建文件同样
+   * 可能包含这些敏感信息，所以默认同样是仅属主可读写。
    */
   preserveMode?: boolean
 }
@@ -28,7 +29,7 @@ export async function writeFileAtomically(
   options: AtomicWriteOptions = {},
 ): Promise<void> {
   const target = await resolveWriteTarget(path)
-  const mode = options.mode ?? (options.preserveMode ? await existingMode(target) : undefined)
+  const mode = options.mode ?? (options.preserveMode ? (await existingMode(target)) ?? 0o600 : undefined)
   await mkdir(dirname(target), { recursive: true })
   const tempPath = `${target}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`
   await writeFile(tempPath, payload, { encoding: 'utf8', mode })

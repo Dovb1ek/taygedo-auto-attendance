@@ -1250,7 +1250,7 @@ describe('runAttendance', () => {
     })
 
     expect(result.notificationErrors).toEqual([{
-      url: 'https://example.com/a',
+      url: 'https://example.com/***',
       error: 'webhook down',
     }])
     await expect(stateStore.get('last-summary')).resolves.toContain('塔吉多每日签到结果')

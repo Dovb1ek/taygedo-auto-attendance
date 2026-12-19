@@ -33,11 +33,24 @@ export async function sendNotification(payload: NotificationPayload): Promise<No
     }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      console.error(`通知发送失败：${url}，原因：${message}`)
-      errors.push({ url, error: message })
+      const safeUrl = redactUrl(url)
+      console.error(`通知发送失败：${safeUrl}，原因：${message}`)
+      errors.push({ url: safeUrl, error: message })
     }
   }
   return errors
+}
+
+/** 通知地址里可能带 SendKey / webhook token：日志和结果只保留来源与末 4 位便于辨认。 */
+export function redactUrl(raw: string): string {
+  try {
+    const url = new URL(raw)
+    const tail = url.pathname.length > 6 ? url.pathname.slice(-4) : ''
+    return `${url.protocol}//${url.host}/***${tail}${url.search ? '?***' : ''}`
+  }
+  catch {
+    return '***'
+  }
 }
 
 async function assertNotificationResponse(responsePromise: Promise<Response>): Promise<void> {

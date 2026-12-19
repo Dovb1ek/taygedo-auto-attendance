@@ -560,6 +560,22 @@ describe('FileStateStore legacy compatibility', () => {
     }
   })
 
+  it.skipIf(process.platform === 'win32')('creates new state files with owner-only permissions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taygedo-state-newmode-'))
+    const store = new FileStateStore(dir, 'prod')
+
+    try {
+      // 新部署首次写入 last-run：里面可能带通知地址，默认权限不能是 0644
+      await store.set('last-run', { ok: true, notificationErrors: [] })
+      const [fileName] = await readdir(join(dir, 'prod', 'v2'))
+      const filePath = join(dir, 'prod', 'v2', fileName as string)
+      expect((await stat(filePath)).mode & 0o777).toBe(0o600)
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('keeps the permission bits of an existing state file', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'taygedo-state-mode-'))
     const store = new FileStateStore(dir, 'prod')

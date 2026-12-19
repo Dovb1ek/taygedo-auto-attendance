@@ -62,8 +62,41 @@ describe('sendNotification', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(errors).toEqual([{
-      url: 'https://example.com/a',
+      url: 'https://example.com/***',
       error: 'HTTP 状态码 500',
     }])
+  })
+
+  it('redacts secrets from failed notification urls and logs', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('bad', { status: 500 }))
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      const errors = await sendNotification({
+        urls: [
+          'https://sctapi.ftqq.com/SCTSENDKEYSECRET.send',
+          'https://hook.example.com/notify?token=QUERYSECRET',
+        ],
+        title: '塔吉多每日签到',
+        content: '签到完成',
+        fetch: fetchMock,
+      })
+
+      expect(errors).toEqual([
+        { url: 'https://sctapi.ftqq.com/***send', error: 'HTTP 状态码 500' },
+        { url: 'https://hook.example.com/***tify?***', error: 'HTTP 状态码 500' },
+      ])
+      const logged = errorSpy.mock.calls.flat().map(String).join('\n')
+      expect(logged).not.toContain('SCTSENDKEYSECRET')
+      expect(logged).not.toContain('QUERYSECRET')
+      expect(JSON.stringify(errors)).not.toContain('SCTSENDKEYSECRET')
+      expect(JSON.stringify(errors)).not.toContain('QUERYSECRET')
+      // 真实请求仍然使用带密钥的原始地址
+      expect(fetchMock).toHaveBeenNthCalledWith(1, 'https://sctapi.ftqq.com/SCTSENDKEYSECRET.send', expect.anything())
+      expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://hook.example.com/notify?token=QUERYSECRET', expect.anything())
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
   })
 })
