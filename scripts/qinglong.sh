@@ -153,12 +153,7 @@ run_login() {
   if [[ -n "${TAYGEDO_LOGIN_ACCOUNT_NAME:-}" ]]; then
     args+=(--account-name "$TAYGEDO_LOGIN_ACCOUNT_NAME")
   fi
-  if [[ -n "${TAYGEDO_LOGIN_PASSWORD:-}" ]]; then
-    args+=(--password "$TAYGEDO_LOGIN_PASSWORD")
-  fi
-  if [[ -n "${TAYGEDO_LOGIN_CAPTCHA:-}" ]]; then
-    args+=(--captcha "$TAYGEDO_LOGIN_CAPTCHA")
-  fi
+  # 密码 / 验证码只通过环境变量传给子进程（local-cli 自己读取），不要放进命令行参数，避免被 ps / /proc 看到
   if [[ -n "${TAYGEDO_LOGIN_DEVICE_ID:-}" ]]; then
     args+=(--device-id "$TAYGEDO_LOGIN_DEVICE_ID")
   fi

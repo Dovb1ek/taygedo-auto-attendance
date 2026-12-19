@@ -20,6 +20,9 @@ describe('qinglong script', () => {
 
     expect(script).toContain("new Env('塔吉多自动签到')")
     expect(script).toContain('cron: 15 1 * * *')
+    // 密码 / 验证码不能走命令行参数（ps / /proc 可见），只能由子进程从环境变量读取
+    expect(script).not.toContain('--password')
+    expect(script).not.toContain('--captcha')
   })
 
   it.runIf(bashAvailable)('initializes accounts from env and runs local CLI commands', async () => {

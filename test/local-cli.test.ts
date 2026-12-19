@@ -347,3 +347,77 @@ describe('local-cli device command', () => {
     }
   })
 })
+
+describe('local-cli login credentials via environment', () => {
+  const originalCaptcha = process.env.TAYGEDO_LOGIN_CAPTCHA
+
+  function createLoginService() {
+    return {
+      runAttendance: vi.fn(),
+      runLogin: vi.fn().mockResolvedValue(undefined),
+      sendLoginCode: vi.fn(),
+      updateDevices: vi.fn(),
+    }
+  }
+
+  it('reads the captcha from env when no CLI captcha argument is given', async () => {
+    process.env.TAYGEDO_LOGIN_CAPTCHA = '654321'
+    const service = createLoginService()
+
+    try {
+      await runLocalCli([
+        'login',
+        '--mode',
+        'login',
+        '--phone',
+        '13800138000',
+        '--accounts-file',
+        'accounts.json',
+      ], { service })
+
+      expect(service.runLogin).toHaveBeenCalledWith(expect.objectContaining({
+        mode: 'login',
+        captcha: '654321',
+      }))
+    }
+    finally {
+      if (originalCaptcha === undefined) {
+        delete process.env.TAYGEDO_LOGIN_CAPTCHA
+      }
+      else {
+        process.env.TAYGEDO_LOGIN_CAPTCHA = originalCaptcha
+      }
+    }
+  })
+
+  it('prefers an explicit CLI captcha argument over env', async () => {
+    process.env.TAYGEDO_LOGIN_CAPTCHA = 'env-captcha'
+    const service = createLoginService()
+
+    try {
+      await runLocalCli([
+        'login',
+        '--mode',
+        'login',
+        '--phone',
+        '13800138000',
+        '--captcha',
+        '123456',
+        '--accounts-file',
+        'accounts.json',
+      ], { service })
+
+      expect(service.runLogin).toHaveBeenCalledWith(expect.objectContaining({
+        captcha: '123456',
+      }))
+    }
+    finally {
+      if (originalCaptcha === undefined) {
+        delete process.env.TAYGEDO_LOGIN_CAPTCHA
+      }
+      else {
+        process.env.TAYGEDO_LOGIN_CAPTCHA = originalCaptcha
+      }
+    }
+  })
+})

@@ -50,7 +50,7 @@ export async function runLocalCli(argv = process.argv.slice(2), deps: LocalCliDe
       mode: requireOption(options, 'mode'),
       phone: requireOption(options, 'phone'),
       password: optionalValue(options.password) ?? optionalValue(process.env.TAYGEDO_LOGIN_PASSWORD) ?? optionalValue(process.env.TAYGEDO_PASSWORD),
-      captcha: options.captcha,
+      captcha: optionalValue(options.captcha) ?? optionalValue(process.env.TAYGEDO_LOGIN_CAPTCHA),
       deviceId: options['device-id'],
       newDevice: options['new-device'] === 'true' || options['new-device'] === '1' || options['new-device'] === '',
       accountId: options['account-id'],
