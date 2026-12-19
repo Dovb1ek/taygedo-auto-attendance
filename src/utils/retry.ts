@@ -1,6 +1,13 @@
 export interface RetryOptions {
   baseDelayMs?: number
   maxDelayMs?: number
+  /**
+   * 返回 false 时不再重试、立即抛出当前错误。
+   *
+   * 不传时保持旧行为（所有错误都重试）；账号签到流程必须传，否则 402 / 密码错误
+   * 这类确定性失败会被重试放大成多次登录请求。
+   */
+  shouldRetry?: (error: unknown, attempt: number) => boolean
 }
 
 export async function withRetries<T>(
@@ -19,6 +26,9 @@ export async function withRetries<T>(
     }
     catch (error) {
       lastError = error
+      if (options.shouldRetry && !options.shouldRetry(error, attempt)) {
+        throw error
+      }
       if (attempt < attempts) {
         await delay(Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)))
       }

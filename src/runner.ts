@@ -153,7 +153,7 @@ export async function runAttendance(deps: RunnerDependencies): Promise<RunAttend
           sharePlatform: deps.sharePlatform ?? 'qq',
           delay: deps.delay ?? sleep,
         })
-      }, deps.maxRetries ?? 3)
+      }, deps.maxRetries ?? 3, { shouldRetry: error => isRetryableAccountError(error) })
 
       // 「今天已签到」标记要等账号配置写回成功后再落盘，否则写回失败时下次运行会
       // 直接跳过该账号，新 token 永远存不下来。
@@ -969,6 +969,32 @@ function withSession(
 
 function isRefreshRejected(error: unknown): boolean {
   return error instanceof Error && error.message.includes('REFRESH_REJECTED_402')
+}
+
+const NETWORK_ERROR_PATTERN = /fetch|network|socket|connection|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|terminated/i
+const RETRYABLE_HTTP_STATUS_PATTERN = /（HTTP (?:5\d{2}|429)(?:，|）)/
+
+/**
+ * 只有瞬时故障才值得重试：网络层失败、超时、HTTP 429/5xx。
+ *
+ * 402 refreshToken 失效、密码/验证码错误、业务码失败等确定性错误重试没有意义，
+ * 还会把一次失败放大成多次密码登录（可能触发风控），所以默认不重试。
+ */
+export function isRetryableAccountError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false
+  }
+  if (error instanceof TypeError) {
+    // Node/undici 与 Workerd 的 fetch 网络错误都是 TypeError；普通 TypeError（代码 bug）不重试。
+    return NETWORK_ERROR_PATTERN.test(error.message)
+  }
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+    return true
+  }
+  if (/请求超时|timed out/i.test(error.message)) {
+    return true
+  }
+  return RETRYABLE_HTTP_STATUS_PATTERN.test(error.message)
 }
 
 function isAuthError(error: unknown): boolean {

@@ -2,7 +2,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { runAttendance } from '../src/runner.js'
+import { isRetryableAccountError, runAttendance } from '../src/runner.js'
 import { encryptPassword } from '../src/config/credentials.js'
 import { FileStateStore, MemoryStateStore, type StateStore } from '../src/stores/state-store.js'
 import { EnvAccountStore } from '../src/stores/account-store.js'
@@ -482,7 +482,7 @@ describe('runAttendance', () => {
   it('retries transient account failures before marking an account failed', async () => {
     const api = {
       refreshToken: vi.fn()
-        .mockRejectedValueOnce(new Error('temporary'))
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
         .mockResolvedValueOnce({ accessToken: 'access-main', refreshToken: 'new-main' }),
       getGameRoles: vi.fn().mockResolvedValue({ roles: [{ roleId: 'role-1', roleName: '角色一' }] }),
       appSignin: vi.fn().mockResolvedValue({ exp: 10, goldCoin: 20 }),
@@ -507,6 +507,87 @@ describe('runAttendance', () => {
 
     expect(api.refreshToken).toHaveBeenCalledTimes(2)
     expect(result.updatedAccounts[0]?.refreshToken).toBe('new-main')
+  })
+
+  it('retries fetch timeout errors as transient failures', async () => {
+    const timeoutError = Object.assign(new Error('请求超时（20000ms）'), { name: 'TimeoutError' })
+    const api = {
+      refreshToken: vi.fn()
+        .mockRejectedValueOnce(timeoutError)
+        .mockResolvedValueOnce({ accessToken: 'access-main', refreshToken: 'new-main' }),
+      getGameRoles: vi.fn().mockResolvedValue({ roles: [{ roleId: 'role-1', roleName: '角色一' }] }),
+      appSignin: vi.fn().mockResolvedValue({ exp: 10, goldCoin: 20 }),
+      getSigninState: vi.fn().mockResolvedValue({ days: 1 }),
+      getSigninRewards: vi.fn().mockResolvedValue([{ name: '奖励一', num: 1 }]),
+      gameSignin: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const result = await runAttendance({
+      accountsSecret: JSON.stringify([
+        {
+          id: 'main',
+          name: '主账号',
+          uid: '1',
+          deviceId: 'device-1',
+          refreshToken: 'old-main',
+        },
+      ]),
+      api,
+      maxRetries: 2,
+    })
+
+    expect(api.refreshToken).toHaveBeenCalledTimes(2)
+    expect(result.failedCount).toBe(0)
+    expect(result.updatedAccounts[0]?.refreshToken).toBe('new-main')
+  })
+
+  it('does not retry deterministic login failures so password login is not repeated', async () => {
+    const api = {
+      loginWithPassword: vi.fn().mockRejectedValue(new Error('loginWithPassword：密码错误（HTTP 200，code=1001）')),
+      userCenterLogin: vi.fn().mockResolvedValue({ accessToken: 'rebuilt-access', refreshToken: 'rebuilt-refresh', uid: '1' }),
+      refreshToken: vi.fn().mockRejectedValue(new Error('REFRESH_REJECTED_402: refreshToken 已失效，请重新登录')),
+      getGameRoles: vi.fn(),
+      appSignin: vi.fn(),
+      getSigninState: vi.fn(),
+      getSigninRewards: vi.fn(),
+      gameSignin: vi.fn(),
+    }
+
+    const result = await runAttendance({
+      accountsSecret: JSON.stringify([
+        {
+          id: 'main',
+          name: '主账号',
+          uid: '1',
+          deviceId: 'device-1',
+          phone: '13800138000',
+          refreshToken: 'old-main',
+        },
+      ]),
+      accountPasswords: { main: 'secret-password' },
+      api,
+      maxRetries: 3,
+    })
+
+    expect(api.loginWithPassword).toHaveBeenCalledTimes(1)
+    expect(api.refreshToken).toHaveBeenCalledTimes(1)
+    expect(api.getGameRoles).not.toHaveBeenCalled()
+    expect(result.failedCount).toBe(1)
+    expect(result.accounts[0]?.error).toContain('refreshToken 已失效')
+  })
+
+  it('classifies only transient account errors as retryable', () => {
+    expect(isRetryableAccountError(new TypeError('fetch failed'))).toBe(true)
+    expect(isRetryableAccountError(Object.assign(new Error('请求超时（20000ms）'), { name: 'TimeoutError' }))).toBe(true)
+    expect(isRetryableAccountError(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(true)
+    expect(isRetryableAccountError(new Error('refreshToken 请求失败（HTTP 503，code=-1）'))).toBe(true)
+    expect(isRetryableAccountError(new Error('gameSignin 请求失败（HTTP 429，code=1）'))).toBe(true)
+
+    expect(isRetryableAccountError(new Error('REFRESH_REJECTED_402: refreshToken 已失效，请重新登录'))).toBe(false)
+    expect(isRetryableAccountError(new Error('loginWithPassword：密码错误（HTTP 200，code=1001）'))).toBe(false)
+    expect(isRetryableAccountError(new Error('getGameRoles 请求失败（HTTP 401，code=401）'))).toBe(false)
+    expect(isRetryableAccountError(new TypeError('Cannot read properties of undefined'))).toBe(false)
+    expect(isRetryableAccountError('not an error')).toBe(false)
   })
 
   it('signs all known games for each account', async () => {
